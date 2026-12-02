@@ -4,7 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { buildEnv, initGitRepo, installFakeClaude, makeTempDir, run } from "./helpers.mjs";
-import { redactSecrets } from "../scripts/lib/redact.mjs";
+import { redactDeep, redactSecrets } from "../scripts/lib/redact.mjs";
+import { resolveJobFile, resolveStateFile, upsertJob, writeJobFile } from "../scripts/lib/state.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = path.join(ROOT, "scripts", "claude-companion.mjs");
@@ -27,9 +28,21 @@ function filesUnder(dir) {
   });
 }
 
+function readIfPresent(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    // An atomic write can rename its .tmp file away between listing and reading.
+    if (error.code === "ENOENT") {
+      return "";
+    }
+    throw error;
+  }
+}
+
 function filesContaining(dir, needles) {
   return filesUnder(dir)
-    .filter((file) => needles.some((needle) => fs.readFileSync(file, "utf8").includes(needle)))
+    .filter((file) => needles.some((needle) => readIfPresent(file).includes(needle)))
     .map((file) => path.relative(dir, file));
 }
 
@@ -53,19 +66,31 @@ test("redactSecrets masks keys and bearer tokens but not words that contain sk-"
     [`Authorization: Bearer ${BEARER}`, "Authorization: Bearer REDACTED"],
     ["risk-assessment-notes-v2", "risk-assessment-notes-v2"],
     ["fix/disk-cleanup-for-everything", "fix/disk-cleanup-for-everything"],
-    ["task-abcdefghijklmnop", "task-abcdefghijklmnop"]
+    ["task-abcdefghijklmnop", "task-abcdefghijklmnop"],
+    // Raw Claude output is stored as JSON text, where a line break is the two characters \n.
+    [`{"result":"done\\n${KEY}"}`, `{"result":"done\\nsk-ant-REDACTED"}`],
+    ["\\tsk-abcdefghijklmnop", "\\tsk-REDACTED"]
   ];
   for (const [input, expected] of rows) {
     assert.equal(redactSecrets(input), expected, input);
   }
+  assert.deepEqual(
+    redactDeep({ structured_output: { [KEY]: "revoked" }, list: [`a ${KEY}`], count: 2 }),
+    { structured_output: { "sk-ant-REDACTED": "revoked" }, list: ["a sk-ant-REDACTED"], count: 2 }
+  );
 });
 
 test("finished jobs store no raw secrets in job files, the index, context packs, or logs", () => {
   const { data, repo, env } = setup({ FAKE_CLAUDE_STDERR_ECHO: "1" });
+  // An untracked file named after the key lands in the git snapshot each job records.
+  fs.writeFileSync(path.join(repo, `${KEY}.txt`), "x");
   const promptRun = run("node", [SCRIPT, "exec", "--json", `use key ${KEY} now`], { cwd: repo, env });
   assert.equal(promptRun.status, 0, promptRun.stderr);
   const flagRun = run("node", [SCRIPT, "exec", "--json", "--system-prompt", `Authorization: Bearer ${BEARER}`, "hello"], { cwd: repo, env });
   assert.equal(flagRun.status, 0, flagRun.stderr);
+  // The fake echoes the prompt, so the key starts a line in Claude's output.
+  const lineStartRun = run("node", [SCRIPT, "exec", "--json", `${KEY} starts a line`], { cwd: repo, env });
+  assert.equal(lineStartRun.status, 0, lineStartRun.stderr);
 
   assert.deepEqual(filesContaining(data, [KEY, BEARER]), []);
 
@@ -92,6 +117,26 @@ test("background jobs hand the raw prompt to Claude, then redact it once finishe
     leaking = filesContaining(data, [KEY]);
   }
   assert.deepEqual(leaking, []);
+});
+
+test("the job index masks an active job's request while its job file keeps it for the worker", () => {
+  const repo = makeTempDir();
+  initGitRepo(repo);
+  const previous = process.env.CLAUDE_ROUTER_DATA;
+  process.env.CLAUDE_ROUTER_DATA = makeTempDir();
+  try {
+    const job = { id: "job-active", status: "running", request: { prompt: `run ${KEY}` } };
+    writeJobFile(repo, job.id, job);
+    upsertJob(repo, job);
+    assert.equal(fs.readFileSync(resolveJobFile(repo, job.id), "utf8").includes(KEY), true);
+    assert.equal(fs.readFileSync(resolveStateFile(repo), "utf8").includes(KEY), false);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.CLAUDE_ROUTER_DATA;
+    } else {
+      process.env.CLAUDE_ROUTER_DATA = previous;
+    }
+  }
 });
 
 test("bypass and read-only guards hold when Claude help discovery fails", () => {

@@ -41,15 +41,15 @@ function packId(data) {
 export function createContextPack(workspaceRoot, request) {
   const policyFiles = readPolicyFiles();
   const policyHash = hashFiles(policyFiles);
-  const data = {
+  const data = redactDeep({
     version: 1,
     createdAt: new Date().toISOString(),
     policyHash,
     mode: request.mode,
     workflow: request.workflow,
-    userRequest: redactDeep(request.userRequest),
-    prompt: redactDeep(request.prompt),
-    controls: redactDeep(request.controls ?? {}),
+    userRequest: request.userRequest,
+    prompt: request.prompt,
+    controls: request.controls ?? {},
     write: Boolean(request.write),
     nonGoals: request.nonGoals ?? [],
     constraints: request.constraints ?? [],
@@ -58,7 +58,7 @@ export function createContextPack(workspaceRoot, request) {
       path: file.path,
       sha256: createHash("sha256").update(file.content).digest("hex")
     }))
-  };
+  });
   const id = packId(data);
   ensureStateDir(workspaceRoot);
   const dir = path.join(resolveStateDir(workspaceRoot), "context-packs");

@@ -520,7 +520,9 @@ function saveStateUnlocked(cwd, state, identity) {
   const nextState = {
     version: STATE_VERSION,
     config: state.config ?? {},
-    jobs: nextJobs.map((job) => redactJobForStorage(job, ACTIVE_JOB_STATUSES))
+    // The worker launches from the per-job file, never the index, so the index
+    // masks the request even for active jobs.
+    jobs: nextJobs.map((job) => redactJobForStorage(job))
   };
   // Commit-time ownership check: refuse to write if our lock was stolen/unlinked.
   assertLockOwnership(resolveLockFile(cwd), identity);

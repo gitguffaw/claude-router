@@ -5,12 +5,14 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { buildEnv, initGitRepo, installFakeClaude, makeTempDir, run } from "./helpers.mjs";
 import { redactDeep, redactSecrets } from "../scripts/lib/redact.mjs";
-import { resolveJobFile, resolveStateFile, upsertJob, writeJobFile } from "../scripts/lib/state.mjs";
+import { readJobFile, resolveJobFile, resolveStateFile, transitionJob, upsertJob, writeJobFile } from "../scripts/lib/state.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = path.join(ROOT, "scripts", "claude-companion.mjs");
 const KEY = "sk-ant-api03-ROUTERTESTSECRETabcdef";
 const BEARER = "ROUTERTESTBEARERtoken42";
+// Shaped like an OpenAI key, so redaction would mask it as text.
+const OPENAI_KEY = "sk-proj-Q2w3E4r5T6y7U8i9O0pA";
 
 function setup(extraEnv = {}) {
   const bin = makeTempDir();
@@ -119,17 +121,11 @@ test("background jobs hand the raw prompt to Claude, then redact it once finishe
   assert.deepEqual(leaking, []);
 });
 
-test("the job index masks an active job's request while its job file keeps it for the worker", () => {
-  const repo = makeTempDir();
-  initGitRepo(repo);
+function withDataDir(data, fn) {
   const previous = process.env.CLAUDE_ROUTER_DATA;
-  process.env.CLAUDE_ROUTER_DATA = makeTempDir();
+  process.env.CLAUDE_ROUTER_DATA = data;
   try {
-    const job = { id: "job-active", status: "running", request: { prompt: `run ${KEY}` } };
-    writeJobFile(repo, job.id, job);
-    upsertJob(repo, job);
-    assert.equal(fs.readFileSync(resolveJobFile(repo, job.id), "utf8").includes(KEY), true);
-    assert.equal(fs.readFileSync(resolveStateFile(repo), "utf8").includes(KEY), false);
+    return fn();
   } finally {
     if (previous === undefined) {
       delete process.env.CLAUDE_ROUTER_DATA;
@@ -137,6 +133,79 @@ test("the job index masks an active job's request while its job file keeps it fo
       process.env.CLAUDE_ROUTER_DATA = previous;
     }
   }
+}
+
+test("the job index masks an active job's request while its job file keeps it for the worker", () => {
+  const repo = makeTempDir();
+  initGitRepo(repo);
+  withDataDir(makeTempDir(), () => {
+    const job = { id: "job-active", status: "running", request: { prompt: `run ${KEY}` } };
+    writeJobFile(repo, job.id, job);
+    upsertJob(repo, job);
+    assert.equal(fs.readFileSync(resolveJobFile(repo, job.id), "utf8").includes(KEY), true);
+    assert.equal(fs.readFileSync(resolveStateFile(repo), "utf8").includes(KEY), false);
+  });
+});
+
+test("a job in a folder whose name looks like a key keeps its workspace path and finishes", () => {
+  const bin = makeTempDir();
+  installFakeClaude(bin);
+  const data = makeTempDir();
+  const repo = path.join(makeTempDir(), OPENAI_KEY);
+  fs.mkdirSync(repo);
+  initGitRepo(repo);
+  const env = buildEnv(bin, data);
+  const ran = run("node", [SCRIPT, "exec", "--json", "hello"], { cwd: repo, env });
+  assert.equal(ran.status, 0, ran.stderr);
+  const jobId = JSON.parse(ran.stdout).id;
+  const stored = withDataDir(data, () => readJobFile(fs.realpathSync(repo), jobId));
+  assert.equal(stored.status, "completed");
+  assert.equal(stored.workspaceRoot, fs.realpathSync(repo));
+});
+
+test("a key in the Claude session path is masked in the job record", () => {
+  const { data, repo, env } = setup();
+  const configDir = path.join(makeTempDir(), KEY);
+  const ran = run("node", [SCRIPT, "exec", "--json", "hello"], { cwd: repo, env: { ...env, CLAUDE_CONFIG_DIR: configDir } });
+  assert.equal(ran.status, 0, ran.stderr);
+  const stored = withDataDir(data, () => readJobFile(fs.realpathSync(repo), JSON.parse(ran.stdout).id));
+  assert.equal(stored.status, "completed");
+  assert.deepEqual(filesContaining(data, [KEY]), []);
+});
+
+test("a queued job rebuilt from the masked index fails instead of sending Claude the masked request", () => {
+  const argvFile = path.join(makeTempDir(), "argv.json");
+  const { data, repo, env } = setup({ FAKE_CLAUDE_PRINT_ARGV_FILE: argvFile });
+  const workspaceRoot = fs.realpathSync(repo);
+  const jobId = "exec-lostrequest";
+  withDataDir(data, () => {
+    const job = {
+      id: jobId,
+      mode: "exec",
+      status: "queued",
+      workspaceRoot,
+      logFile: path.join(makeTempDir(), "job.log"),
+      request: { mode: "exec", prompt: `run ${KEY}` }
+    };
+    writeJobFile(workspaceRoot, jobId, job);
+    upsertJob(workspaceRoot, job);
+    // The job file goes missing; the next transition falls back to the index copy.
+    fs.rmSync(resolveJobFile(workspaceRoot, jobId));
+    // An index written before the requestMasked mark existed has no mark.
+    const stateFile = resolveStateFile(workspaceRoot);
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    for (const entry of state.jobs) {
+      delete entry.requestMasked;
+    }
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    transitionJob(workspaceRoot, jobId, (current) => ({ apply: true, job: { ...current, status: "running" } }));
+  });
+
+  const worker = run("node", [SCRIPT, "run-job", "--cwd", workspaceRoot, jobId], { cwd: repo, env });
+  assert.equal(fs.existsSync(argvFile), false, "Claude was launched with the masked request");
+  const stored = withDataDir(data, () => readJobFile(workspaceRoot, jobId));
+  assert.equal(stored.status, "failed", worker.stderr);
+  assert.match(stored.rendered, /lost its original request/);
 });
 
 test("bypass and read-only guards hold when Claude help discovery fails", () => {

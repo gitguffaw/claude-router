@@ -433,6 +433,10 @@ async function runStoredJob(workspaceRoot, jobId, options = {}) {
   }
   const logFile = stored.logFile;
   const result = await runTrackedJob(stored, async (hooks) => {
+    // A job file rebuilt from the index holds only the masked request.
+    if (stored.requestMasked) {
+      throw new Error(`Job ${jobId} lost its original request (its job file was missing or corrupt), so Claude was not started. Run the command again.`);
+    }
     appendLogLine(logFile, `Invoking Claude ${stored.mode}.`);
     return runClaudePrintJob(workspaceRoot, stored.request, {
       env,

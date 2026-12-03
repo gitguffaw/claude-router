@@ -34,19 +34,36 @@ export function redactDeep(value) {
   return value;
 }
 
+// Fields the router reads back to find and run a job. They are written as-is:
+// masking a workspace path that happens to look like a key would point later
+// writes at a workspace that does not exist. Everything else is masked.
+const OPERATIONAL_FIELDS = new Set(["id", "workspaceRoot", "logFile"]);
+
+function redactJobField(key, entry) {
+  return OPERATIONAL_FIELDS.has(key) ? entry : redactDeep(entry);
+}
+
 /**
  * Mask a job record before it is written. The per-job file keeps `request` raw
  * while the job is active (pass its active statuses), because the background
  * worker launches Claude from that copy; once the job leaves an active status
  * the request is masked too. The index is never a launch source, so it passes no
  * statuses and always stores the masked request.
+ *
+ * A masked request is marked `requestMasked`. A job rebuilt from the index is
+ * always marked too (see state.mjs), so the worker fails it instead of sending
+ * Claude the masked prompt.
  */
 export function redactJobForStorage(job, activeStatuses = new Set()) {
   if (!job || typeof job !== "object") {
     return job;
   }
   const keepRequest = activeStatuses.has(job.status);
-  return Object.fromEntries(
-    Object.entries(job).map(([key, entry]) => [key, key === "request" && keepRequest ? entry : redactDeep(entry)])
+  const stored = Object.fromEntries(
+    Object.entries(job).map(([key, entry]) => [key, key === "request" && keepRequest ? entry : redactJobField(key, entry)])
   );
+  if ("request" in job && !keepRequest) {
+    stored.requestMasked = true;
+  }
+  return stored;
 }

@@ -587,13 +587,19 @@ export function readJobFile(cwd, jobId) {
   return tryReadJobJson(resolveJobFile(cwd, jobId));
 }
 
+// The index stores every request masked, including entries written before the
+// requestMasked mark existed, so a job rebuilt from it must never be launched.
+function fromIndex(job) {
+  return job ? { ...job, requestMasked: true } : null;
+}
+
 function readJobRecordUnlocked(cwd, jobId) {
   const fileJob = tryReadJobJson(resolveJobFile(cwd, jobId));
   if (fileJob) {
     return fileJob;
   }
   // Fall through to index copy when the job file is missing or was quarantined.
-  return loadState(cwd).jobs.find((job) => job.id === jobId) ?? null;
+  return fromIndex(loadState(cwd).jobs.find((job) => job.id === jobId) ?? null);
 }
 
 /**
@@ -614,7 +620,7 @@ export function transitionJob(cwd, jobId, decide) {
     const file = resolveJobFile(cwd, jobId);
     // Same quarantine path as readJobFile; fall through to index on corrupt/missing.
     const fileJob = tryReadJobJson(file);
-    const current = fileJob ?? indexJob ?? null;
+    const current = fileJob ?? fromIndex(indexJob);
     const decision = decide(current ? { ...current } : null) ?? { apply: false, reason: "no-decision" };
     if (!decision.apply) {
       return {

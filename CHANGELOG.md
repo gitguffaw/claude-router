@@ -4,6 +4,8 @@ All notable changes to Claude Router are documented here.
 
 ## Unreleased
 
+## [2.5.3] — 2026-12-03
+
 ### Fixed
 
 - `ultrareview` no longer passes Claude flags through its target. The companion appended any target string to `claude ultrareview`, and unknown options became targets, so an MCP call such as `claude_router_ultrareview {target: "--post"}` could post findings to a PR, trust the workspace, or request permission bypass without `--allow-dangerous`. A target must now be a PR number or base branch (not starting with `-`), `--timeout` must be whole minutes, and extra targets are rejected before Claude starts.

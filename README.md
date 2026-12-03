@@ -1,6 +1,6 @@
 # Claude Router
 
-Current release: `v2.5.2`
+Current release: `v2.5.3`
 
 Claude Router lets a coding agent hand a task to the Claude CLI installed on your computer. It is built for Codex, both the app and the CLI, and for Google Antigravity, both the IDE and the `agy` CLI. An adapter for Claude Code offers the same modes as slash commands, though Claude Code runs its own sessions and subagents without it.
 
@@ -103,7 +103,7 @@ The first five rows are the job modes. Each one wraps your prompt in a contract,
 
 As a second check, the router compares `git status --short` before and after each read-only job. If the output changed, the job finishes as `completed-with-warnings`. The check misses a second edit to a file that was already modified, anything Git ignores, and any project that is not a Git repository.
 
-`ultrareview` is a thin wrapper around `claude ultrareview`. It takes a target and `--timeout`. It keeps no job record and has no background mode, permission mode, or `--timeout-ms`.
+`ultrareview` is a thin wrapper around `claude ultrareview`. It takes one optional target, a PR number or base branch, and `--timeout` in whole minutes. The router rejects a target that starts with `-` and any extra targets, so no Claude flag can pass through. It keeps no job record and has no background mode, permission mode, or `--timeout-ms`.
 
 ## Requirements
 
@@ -306,6 +306,8 @@ A failed job says why in `failureKind`:
 For `killed-in-progress`, the companion's `result` prints the job log path and, when a session exists, the session file and a `claude --resume` command. A foreground job that fails exits with status 1.
 
 Job records are files under `CLAUDE_ROUTER_DATA` if it is set, then `CODEX_PLUGIN_DATA`, then a `claude-router` folder in the OS temp directory. The OS can clear its temp directory, so set `CLAUDE_ROUTER_DATA` if results need to last. The router keeps the 50 most recent finished jobs per project and drops the rest.
+
+API keys and bearer tokens are masked in job records, the job index, logs, and context packs. A running job's own file keeps the raw request until the job finishes, because the background worker starts Claude from it. Output returned to you live is not masked.
 
 ## Models, controls, and lean profiles
 
